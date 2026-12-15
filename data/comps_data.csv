@@ -1,7 +1,0 @@
-Ticker,Company,Price ($),Market Cap ($B),Total Debt ($B),Total Cash ($B),LTM Revenue ($B),LTM EBITDA ($B),Trailing P/E,Forward P/E,Beta
-INTC,Intel Corporation,55.22,293.49,50.13,54.0,59.89,19.14,0.0,30.88,2.437
-AMD,"Advanced Micro Devices, Inc.",423.62,701.13,9.21,15.78,45.44,11.14,90.52,24.06,2.573
-NVDA,NVIDIA Corporation,131.19,3167.94,38.15,97.73,361.81,243.28,14.09,7.9,2.318
-QCOM,QUALCOMM Incorporated,157.06,168.05,15.99,7.68,43.12,10.62,12.37,12.93,1.728
-TXN,Texas Instruments Incorporated,276.69,252.84,13.56,8.14,20.77,10.71,35.89,23.5,1.393
-MU,"Micron Technology, Inc.",675.42,766.56,5.18,43.43,133.19,108.84,9.09,3.3,2.46

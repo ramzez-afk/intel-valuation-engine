@@ -1,9 +1,10 @@
-﻿import os
+﻿# excel_builder.py
+import os
 import pandas as pd
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
-from valuation import run_trading_comps, calculate_wacc, run_dcf_model
+from config import DEFAULT_TAX_RATE, DEFAULT_TERMINAL_GROWTH
 
 
 # Wall Street Color Palette & Typography
@@ -11,6 +12,7 @@ FONT_FAMILY = "Calibri"
 HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 SUBHEADER_FILL = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
 ACCENT_FILL = PatternFill(start_color="F2F4F8", end_color="F2F4F8", fill_type="solid")
+HIGHLIGHT_FILL = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
 
 FONT_HEADER = Font(name=FONT_FAMILY, size=11, bold=True, color="FFFFFF")
 FONT_TITLE = Font(name=FONT_FAMILY, size=14, bold=True, color="1F4E78")
@@ -29,7 +31,7 @@ BORDER_DATA = Border(left=THIN_GRAY, right=THIN_GRAY, top=THIN_GRAY, bottom=THIN
 BORDER_TOTAL = Border(top=TOP_THIN, bottom=DOUBLE_BOTTOM)
 
 
-def auto_fit_columns(ws, min_width: int = 12, max_width: int = 34) -> None:
+def auto_fit_columns(ws, min_width: int = 12, max_width: int = 36) -> None:
     for col in ws.columns:
         col_letter = get_column_letter(col[0].column)
         max_len = 0
@@ -41,23 +43,21 @@ def auto_fit_columns(ws, min_width: int = 12, max_width: int = 34) -> None:
         ws.column_dimensions[col_letter].width = max(min_width, min(max_len + 4, max_width))
 
 
-def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> None:
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+def build_excel_model(valuation_results: dict, output_path: str | None = None) -> str:
+    """Generate a 5-tab institutional Excel valuation workbook for any target company."""
+    target = valuation_results["ticker"]
+    comps_df = valuation_results["comps_df"]
+    comps_summary = valuation_results["comps_summary"]
+    wacc_data = valuation_results["wacc_data"]
+    scenarios = valuation_results["scenarios"]
+    base_dcf_df = scenarios["Base"]["df"]
+    base_dcf_sum = scenarios["Base"]["summary"]
 
-    comps_df, comps_summary = run_trading_comps("data/comps_data.csv")
-    wacc_data = calculate_wacc(
-        beta=comps_summary["Beta"],
-        market_cap_b=comps_summary["Market Cap ($B)"],
-        total_debt_b=comps_summary["Total Debt ($B)"],
-    )
-    dcf_df, dcf_summary = run_dcf_model(
-        income_stmt_path="data/intc_income_stmt.csv",
-        wacc=wacc_data["WACC"],
-        total_debt_b=comps_summary["Total Debt ($B)"],
-        total_cash_b=comps_summary["Total Cash ($B)"],
-        implied_shares_b=comps_summary["Implied Shares (B)"],
-        fallback_revenue_b=comps_summary["LTM Revenue ($B)"],
-    )
+    company_name = comps_summary.get("Company", target)
+    if output_path is None:
+        output_path = f"output/{target}_Valuation_Model.xlsx"
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     wb = openpyxl.Workbook()
     ws_exec = wb.active
@@ -65,14 +65,15 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
     ws_comps = wb.create_sheet(title="Trading_Comps")
     ws_wacc = wb.create_sheet(title="WACC_Assumptions")
     ws_dcf = wb.create_sheet(title="DCF_Model")
+    ws_sens = wb.create_sheet(title="Sensitivity_Matrix")
 
-    for ws in [ws_exec, ws_comps, ws_wacc, ws_dcf]:
+    for ws in [ws_exec, ws_comps, ws_wacc, ws_dcf, ws_sens]:
         ws.views.sheetView[0].showGridLines = True
 
     # =========================================================================
     # TAB 2: TRADING COMPS
     # =========================================================================
-    ws_comps["B2"] = "SEMICONDUCTOR PEER GROUP — TRADING COMPS ($B, except per share)"
+    ws_comps["B2"] = f"{company_name.upper()} ({target}) — PEER GROUP TRADING COMPS ($B, except per share)"
     ws_comps["B2"].font = FONT_TITLE
 
     headers = [
@@ -87,10 +88,10 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         cell.fill = HEADER_FILL
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Populate rows (INTC first, then Peers)
+    # Order Target first, then Peers
     ordered_df = pd.concat([
-        comps_df[comps_df["Ticker"] == "INTC"],
-        comps_df[comps_df["Ticker"] != "INTC"]
+        comps_df[comps_df["Ticker"] == target],
+        comps_df[comps_df["Ticker"] != target]
     ]).reset_index(drop=True)
 
     for i, row in ordered_df.iterrows():
@@ -103,12 +104,10 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         c_debt = ws_comps.cell(row=r, column=6, value=float(row["Total Debt ($B)"]))
         c_cash = ws_comps.cell(row=r, column=7, value=float(row["Total Cash ($B)"]))
 
-        # Dynamic EV formula: Market Cap + Debt - Cash
         c_ev = ws_comps.cell(row=r, column=8, value=f"=E{r}+F{r}-G{r}")
         c_rev = ws_comps.cell(row=r, column=9, value=float(row["LTM Revenue ($B)"]))
         c_ebitda = ws_comps.cell(row=r, column=10, value=float(row["LTM EBITDA ($B)"]))
 
-        # Dynamic Multiples with IFERROR guard
         c_ev_rev = ws_comps.cell(row=r, column=11, value=f"=IF(I{r}>0, H{r}/I{r}, \"\")")
         c_ev_ebitda = ws_comps.cell(row=r, column=12, value=f"=IF(J{r}>0, H{r}/J{r}, \"\")")
 
@@ -126,14 +125,13 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
             if i == 0:
                 ws_comps.cell(row=r, column=col_i).fill = SUBHEADER_FILL
 
-    # Peer Benchmarks (Rows 6 to 10 exclude INTC on Row 5)
     peer_start = start_row + 2
     peer_end = start_row + len(ordered_df)
     med_row = peer_end + 1
     mean_row = peer_end + 2
 
-    ws_comps.cell(row=med_row, column=3, value="Peer Median (Excl. INTC)").font = FONT_BOLD_FORMULA
-    ws_comps.cell(row=mean_row, column=3, value="Peer Mean (Excl. INTC)").font = FONT_BOLD_FORMULA
+    ws_comps.cell(row=med_row, column=3, value=f"Peer Median (Excl. {target})").font = FONT_BOLD_FORMULA
+    ws_comps.cell(row=mean_row, column=3, value=f"Peer Mean (Excl. {target})").font = FONT_BOLD_FORMULA
 
     for col_i in range(4, 13):
         col_let = get_column_letter(col_i)
@@ -149,7 +147,7 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
 
     # Implied Valuation Bridge on Trading_Comps
     bridge_row = mean_row + 3
-    ws_comps.cell(row=bridge_row, column=2, value="IMPLIED INTC VALUATION (PEER MEDIAN)").font = FONT_SECTION
+    ws_comps.cell(row=bridge_row, column=2, value=f"IMPLIED {target} VALUATION (PEER MEDIAN)").font = FONT_SECTION
     ws_comps.cell(row=bridge_row + 1, column=3, value="Implied Diluted Shares (B)").font = FONT_FORMULA
     c_shares = ws_comps.cell(row=bridge_row + 1, column=4, value="=E5/D5")
     c_shares.font = FONT_FORMULA
@@ -166,36 +164,36 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
     c_imp_p_rev.number_format = "$#,##0.00"
 
     ws_comps.cell(row=bridge_row + 4, column=3, value="Implied EV via EV/EBITDA ($B)").font = FONT_FORMULA
-    c_imp_ev_eb = ws_comps.cell(row=bridge_row + 4, column=4, value=f"=J5*L{med_row}")
+    c_imp_ev_eb = ws_comps.cell(row=bridge_row + 4, column=4, value=f"=IF(J5>0, J5*L{med_row}, 0)")
     c_imp_ev_eb.font = FONT_FORMULA
     c_imp_ev_eb.number_format = "#,##0.00"
 
     ws_comps.cell(row=bridge_row + 5, column=3, value="Implied Share Price (EV/EBITDA) ($)").font = FONT_BOLD_FORMULA
-    c_imp_p_eb = ws_comps.cell(row=bridge_row + 5, column=4, value=f"=(D{bridge_row+4}-F5+G5)/D{bridge_row+1}")
+    c_imp_p_eb = ws_comps.cell(row=bridge_row + 5, column=4, value=f"=IF(J5>0, (D{bridge_row+4}-F5+G5)/D{bridge_row+1}, 0)")
     c_imp_p_eb.font = FONT_BOLD_FORMULA
     c_imp_p_eb.number_format = "$#,##0.00"
 
     # =========================================================================
     # TAB 3: WACC & ASSUMPTIONS
     # =========================================================================
-    ws_wacc["B2"] = "INTEL CORPORATION (INTC) — WACC & DCF ASSUMPTIONS"
+    ws_wacc["B2"] = f"{company_name.upper()} ({target}) — WACC & DCF ASSUMPTIONS"
     ws_wacc["B2"].font = FONT_TITLE
 
     wacc_rows = [
         ("CAPM & Cost of Capital Inputs", None, None, True),
         ("Risk-Free Rate (10Y US Treasury)", wacc_data["Risk-Free Rate"], "0.00%", False),
         ("Equity Risk Premium (ERP)", wacc_data["Equity Risk Premium"], "0.00%", False),
-        ("INTC Levered Beta", wacc_data["Beta"], "0.00", False),
+        (f"{target} Levered Beta", wacc_data["Beta"], "0.00", False),
         ("Cost of Equity (Ke)", "=C5+C6*C7", "0.00%", "formula"),
         ("Pre-Tax Cost of Debt", 0.055, "0.00%", False),
-        ("Marginal Corporate Tax Rate", 0.21, "0.00%", False),
+        ("Marginal Corporate Tax Rate", DEFAULT_TAX_RATE, "0.00%", False),
         ("After-Tax Cost of Debt (Kd)", "=C9*(1-C10)", "0.00%", "formula"),
         ("Market Cap ($B)", "=Trading_Comps!E5", "#,##0.00", "link"),
         ("Total Debt ($B)", "=Trading_Comps!F5", "#,##0.00", "link"),
         ("Equity Weight (%)", "=C12/(C12+C13)", "0.0%", "formula"),
         ("Debt Weight (%)", "=C13/(C12+C13)", "0.0%", "formula"),
-        ("Calculated WACC", "=(C8*C14)+(C11*C15)", "0.00%", "bold_formula"),
-        ("Terminal Growth Rate (g)", 0.025, "0.00%", False),
+        ("Calculated Base WACC", "=(C8*C14)+(C11*C15)", "0.00%", "bold_formula"),
+        ("Terminal Growth Rate (g)", DEFAULT_TERMINAL_GROWTH, "0.00%", False),
     ]
 
     for idx, (label, val, num_fmt, style_type) in enumerate(wacc_rows, start=4):
@@ -219,9 +217,9 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
             c_val.font = FONT_INPUT
 
     # =========================================================================
-    # TAB 4: 5-YEAR DCF MODEL
+    # TAB 4: 5-YEAR DCF MODEL (BASE CASE) + SCENARIO SUMMARY
     # =========================================================================
-    ws_dcf["B2"] = "INTEL CORPORATION (INTC) — 5-YEAR UNLEVERED DCF MODEL ($B)"
+    ws_dcf["B2"] = f"{company_name.upper()} ({target}) — 5-YEAR UNLEVERED DCF MODEL (BASE CASE, $B)"
     ws_dcf["B2"].font = FONT_TITLE
 
     periods = ["Base FY", "Year 1", "Year 2", "Year 3", "Year 4", "Year 5"]
@@ -231,15 +229,14 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         c.fill = HEADER_FILL
         c.alignment = Alignment(horizontal="center")
 
-    # Operating Drivers
-    rev_growth = [None, 0.06, 0.08, 0.09, 0.08, 0.06]
-    ebit_margin = [None, 0.08, 0.12, 0.16, 0.19, 0.21]
+    rev_growth = [None] + [round(x / 100, 4) for x in base_dcf_df["Rev Growth (%)"].tolist()]
+    ebit_margin = [None] + [round(x / 100, 4) for x in base_dcf_df["EBIT Margin (%)"].tolist()]
 
     driver_specs = [
         (5, "Revenue Growth (%)", rev_growth, "0.0%"),
         (6, "EBIT Margin (%)", ebit_margin, "0.0%"),
-        (7, "D&A (% of Revenue)", [None, 0.18, 0.18, 0.18, 0.18, 0.18], "0.0%"),
-        (8, "CapEx (% of Revenue)", [None, 0.22, 0.22, 0.22, 0.22, 0.22], "0.0%"),
+        (7, "D&A (% of Revenue)", [None, 0.06, 0.06, 0.06, 0.06, 0.06], "0.0%"),
+        (8, "CapEx (% of Revenue)", [None, 0.07, 0.07, 0.07, 0.07, 0.07], "0.0%"),
         (9, "Change in NWC (% of Rev)", [None, 0.01, 0.01, 0.01, 0.01, 0.01], "0.0%"),
     ]
 
@@ -252,7 +249,6 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
                 cell.number_format = fmt
             cell.border = BORDER_DATA
 
-    # Cash Flow Lines (Rows 11 to 19)
     cf_labels = [
         (11, "Revenue ($B)", True),
         (12, "EBIT ($B)", False),
@@ -269,8 +265,7 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         cell.font = FONT_BOLD_FORMULA if is_bold else FONT_FORMULA
         cell.border = BORDER_DATA
 
-    # Base FY Revenue
-    c_base_rev = ws_dcf.cell(row=11, column=3, value=float(dcf_summary["Base FY Revenue ($B)"]))
+    c_base_rev = ws_dcf.cell(row=11, column=3, value=float(base_dcf_sum["Base FY Revenue ($B)"]))
     c_base_rev.font = FONT_INPUT
     c_base_rev.number_format = "#,##0.00"
     c_base_rev.border = BORDER_DATA
@@ -301,9 +296,8 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         c_df.number_format = "0.0000"
         c_df.border = BORDER_DATA
 
-    # DCF Valuation Bridge (Rows 21 to 28)
     bridge_dcf = [
-        (21, "DCF VALUATION BRIDGE", None, None, "section"),
+        (21, "BASE CASE DCF VALUATION BRIDGE", None, None, "section"),
         (22, "Cumulative PV of 5Y UFCF ($B)", "=SUM(D19:H19)", "#,##0.00", "formula"),
         (23, "Terminal Value (Gordon Growth) ($B)", "=H17*(1+WACC_Assumptions!C17)/(WACC_Assumptions!C16-WACC_Assumptions!C17)", "#,##0.00", "link"),
         (24, "PV of Terminal Value ($B)", "=C23*H18", "#,##0.00", "formula"),
@@ -335,10 +329,98 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
             c_v.font = FONT_BOLD_LINK
             c_v.fill = SUBHEADER_FILL
 
+    # Scenario Comparison Table (Rows 31 to 35)
+    ws_dcf["B31"] = "BEAR / BASE / BULL SCENARIO COMPARISON"
+    ws_dcf["B31"].font = FONT_SECTION
+    scen_headers = ["Scenario", "Applied WACC", "Implied EV ($B)", "Implied Share Price ($)", "Upside / (Downside)"]
+    for idx, h in enumerate(scen_headers, start=2):
+        c = ws_dcf.cell(row=32, column=idx, value=h)
+        c.font = FONT_HEADER
+        c.fill = HEADER_FILL
+        c.alignment = Alignment(horizontal="center")
+
+    for offset, s_name in enumerate(["Bear", "Base", "Bull"], start=33):
+        s_sum = scenarios[s_name]["summary"]
+        c_s = ws_dcf.cell(row=offset, column=2, value=s_name)
+        c_w = ws_dcf.cell(row=offset, column=3, value=s_sum["Applied WACC (%)"] / 100)
+        if s_name == "Base":
+            c_ev = ws_dcf.cell(row=offset, column=4, value="=C25")
+            c_pr = ws_dcf.cell(row=offset, column=5, value="=C29")
+            c_ev.font = FONT_BOLD_FORMULA
+            c_pr.font = FONT_BOLD_FORMULA
+        else:
+            c_ev = ws_dcf.cell(row=offset, column=4, value=s_sum["Implied Enterprise Value ($B)"])
+            c_pr = ws_dcf.cell(row=offset, column=5, value=s_sum["Implied Share Price ($)"])
+            c_ev.font = FONT_INPUT
+            c_pr.font = FONT_INPUT
+        c_up = ws_dcf.cell(row=offset, column=6, value=f"=E{offset}/Trading_Comps!$D$5-1")
+
+        c_s.font = FONT_BOLD_FORMULA if s_name == "Base" else FONT_FORMULA
+        c_w.font = FONT_INPUT
+        c_up.font = FONT_BOLD_FORMULA
+
+        c_w.number_format = "0.00%"
+        c_ev.number_format = "$#,##0.00"
+        c_pr.number_format = "$#,##0.00"
+        c_up.number_format = "+0.0%;-0.0%;0.0%"
+
+        for c in [c_s, c_w, c_ev, c_pr, c_up]:
+            c.border = BORDER_DATA
+            if s_name == "Base":
+                c.fill = SUBHEADER_FILL
+
+    # =========================================================================
+    # TAB 5: SENSITIVITY MATRIX (WACC vs TERMINAL GROWTH RATE)
+    # =========================================================================
+    ws_sens["B2"] = f"{company_name.upper()} ({target}) — IMPLIED SHARE PRICE SENSITIVITY (WACC vs. TGR)"
+    ws_sens["B2"].font = FONT_TITLE
+
+    ws_sens["C4"] = "Terminal Growth Rate (g)"
+    ws_sens["C4"].font = FONT_SECTION
+    ws_sens["B5"] = "WACC \\ TGR"
+    ws_sens["B5"].font = FONT_HEADER
+    ws_sens["B5"].fill = HEADER_FILL
+    ws_sens["B5"].alignment = Alignment(horizontal="center")
+
+    tgr_steps = [-0.010, -0.005, 0.0, 0.005, 0.010]
+    wacc_steps = [-0.010, -0.005, 0.0, 0.005, 0.010]
+
+    for j, dt in enumerate(tgr_steps):
+        col = 3 + j
+        c_tgr = ws_sens.cell(row=5, column=col, value=f"=WACC_Assumptions!$C$17+{dt}")
+        c_tgr.font = FONT_HEADER
+        c_tgr.fill = HEADER_FILL
+        c_tgr.number_format = "0.00%"
+        c_tgr.alignment = Alignment(horizontal="center")
+
+    for i, dw in enumerate(wacc_steps):
+        r = 6 + i
+        c_wacc = ws_sens.cell(row=r, column=2, value=f"=WACC_Assumptions!$C$16+{dw}")
+        c_wacc.font = FONT_BOLD_LINK
+        c_wacc.fill = SUBHEADER_FILL
+        c_wacc.number_format = "0.00%"
+        c_wacc.border = BORDER_DATA
+
+        for j in range(len(tgr_steps)):
+            col = 3 + j
+            col_let = get_column_letter(col)
+            # Live Excel NPV + Gordon Growth formula referencing DCF_Model cash flows & Trading_Comps balance sheet
+            formula = (
+                f"=(NPV($B{r}, DCF_Model!$D$17:$H$17) + "
+                f"((DCF_Model!$H$17*(1+{col_let}$5)/($B{r}-{col_let}$5))/((1+$B{r})^5)) + "
+                f"Trading_Comps!$G$5 - Trading_Comps!$F$5) / Trading_Comps!$D${bridge_row+1}"
+            )
+            c_val = ws_sens.cell(row=r, column=col, value=formula)
+            c_val.font = FONT_BOLD_FORMULA if (i == 2 and j == 2) else FONT_FORMULA
+            c_val.number_format = "$#,##0.00"
+            c_val.border = BORDER_DATA
+            if i == 2 and j == 2:
+                c_val.fill = HIGHLIGHT_FILL
+
     # =========================================================================
     # TAB 1: EXECUTIVE SUMMARY
     # =========================================================================
-    ws_exec["B2"] = "INTEL CORPORATION (NASDAQ: INTC) — VALUATION SUMMARY"
+    ws_exec["B2"] = f"{company_name.upper()} ({target}) — INSTITUTIONAL VALUATION SUMMARY"
     ws_exec["B2"].font = FONT_TITLE
 
     exec_headers = ["Valuation Methodology", "Implied EV ($B)", "Implied Share Price ($)", "Upside / (Downside) vs Current"]
@@ -352,7 +434,9 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         ("Current Market Trading", "=Trading_Comps!H5", "=Trading_Comps!D5", "=D5/$D$5-1"),
         ("Trading Comps — Peer Median EV/EBITDA", f"=Trading_Comps!D{bridge_row+4}", f"=Trading_Comps!D{bridge_row+5}", "=D6/$D$5-1"),
         ("Trading Comps — Peer Median EV/Revenue", f"=Trading_Comps!D{bridge_row+2}", f"=Trading_Comps!D{bridge_row+3}", "=D7/$D$5-1"),
-        ("Intrinsic Valuation — 5Y Unlevered DCF", "=DCF_Model!C25", "=DCF_Model!C29", "=D8/$D$5-1"),
+        ("Intrinsic Valuation — 5Y DCF (Bear Case)", "=DCF_Model!D33", "=DCF_Model!E33", "=D8/$D$5-1"),
+        ("Intrinsic Valuation — 5Y DCF (Base Case)", "=DCF_Model!D34", "=DCF_Model!E34", "=D9/$D$5-1"),
+        ("Intrinsic Valuation — 5Y DCF (Bull Case)", "=DCF_Model!D35", "=DCF_Model!E35", "=D10/$D$5-1"),
     ]
 
     for idx, (meth, ev_f, p_f, up_f) in enumerate(summary_rows, start=5):
@@ -361,7 +445,7 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
         c_p = ws_exec.cell(row=idx, column=4, value=p_f)
         c_u = ws_exec.cell(row=idx, column=5, value=up_f)
 
-        c_m.font = FONT_BOLD_FORMULA if idx == 5 else FONT_FORMULA
+        c_m.font = FONT_BOLD_FORMULA if idx in (5, 9) else FONT_FORMULA
         c_e.font = FONT_LINK
         c_p.font = FONT_BOLD_LINK
         c_u.font = FONT_BOLD_FORMULA
@@ -374,27 +458,32 @@ def build_excel_model(output_path: str = "output/INTC_Valuation_Model.xlsx") -> 
             c.border = BORDER_DATA
             if idx == 5:
                 c.fill = SUBHEADER_FILL
+            elif idx == 9:
+                c.fill = HIGHLIGHT_FILL
 
-    ws_exec["B11"] = "KEY INVESTMENT TAKEAWAY"
-    ws_exec["B11"].font = FONT_SECTION
-    ws_exec["B12"] = (
-        f"INTC trades near peer median EV/EBITDA (${comps_summary['Implied Price (EV/EBITDA) ($)']:.2f} implied vs. "
-        f"${comps_summary['Current Price ($)']:.2f} market), reflecting a turnaround multiple on depressed earnings, "
-        f"while the 5Y DCF (${dcf_summary['Implied DCF Share Price ($)']:.2f}) highlights heavy near-term Foundry CapEx "
-        f"and an elevated {wacc_data['WACC']*100:.2f}% WACC (Beta {wacc_data['Beta']:.2f})."
+    ws_exec["B13"] = "KEY INVESTMENT TAKEAWAY"
+    ws_exec["B13"].font = FONT_SECTION
+
+    ebitda_p = comps_summary.get("Implied Price (EV/EBITDA) ($)")
+    ebitda_str = f"${ebitda_p:.2f}" if ebitda_p is not None else "N/A"
+    bear_p = scenarios["Bear"]["summary"]["Implied Share Price ($)"]
+    base_p = base_dcf_sum["Implied Share Price ($)"]
+    bull_p = scenarios["Bull"]["summary"]["Implied Share Price ($)"]
+
+    ws_exec["B14"] = (
+        f"{company_name} ({target}) currently trades at ${comps_summary['Current Price ($)']:.2f} vs. peer median "
+        f"EV/EBITDA implied value of {ebitda_str}. Intrinsic 5Y Unlevered DCF valuation spans ${bear_p:.2f} (Bear) "
+        f"to ${bull_p:.2f} (Bull), with a Base Case fair value of ${base_p:.2f} at a {wacc_data['WACC']*100:.2f}% "
+        f"WACC (Levered Beta: {wacc_data['Beta']:.2f})."
     )
-    ws_exec["B12"].font = FONT_FORMULA
-    ws_exec.merge_cells("B12:E14")
-    ws_exec["B12"].alignment = Alignment(wrap_text=True, vertical="top")
+    ws_exec["B14"].font = FONT_FORMULA
+    ws_exec.merge_cells("B14:E16")
+    ws_exec["B14"].alignment = Alignment(wrap_text=True, vertical="top")
 
-    for ws in [ws_exec, ws_comps, ws_wacc, ws_dcf]:
+    for ws in [ws_exec, ws_comps, ws_wacc, ws_dcf, ws_sens]:
         auto_fit_columns(ws)
-    ws_exec.column_dimensions["B"].width = 40
+    ws_exec.column_dimensions["B"].width = 44
 
     wb.save(output_path)
-    print(f"Successfully generated institutional Excel model with Sensitivity Table: {output_path}")
-
-
-if __name__ == "__main__":
-    build_excel_model()
-
+    print(f"[INFO] Successfully generated 5-tab Excel model: {output_path}")
+    return output_path
