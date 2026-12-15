@@ -101,8 +101,25 @@ def calculate_wacc(
     }
 
 
-def extract_baseline_metrics(inc_stmt: pd.DataFrame, fallback_revenue_b: float) -> tuple[float, float, float]:
-    """Extract latest FY revenue, historical YoY revenue growth, and baseline EBIT margin."""
+def _extract_latest_positive(df: pd.DataFrame, candidate_keys: list[str]) -> float | None:
+    """Safely extract the most recent non-zero absolute value from a financial statement row."""
+    if df is None or df.empty:
+        return None
+    for key in candidate_keys:
+        if key in df.index:
+            vals = pd.to_numeric(df.loc[key], errors="coerce").dropna()
+            vals = vals[vals != 0]
+            if not vals.empty:
+                return float(abs(vals.iloc[0]))
+    return None
+
+
+def extract_baseline_metrics(
+    inc_stmt: pd.DataFrame,
+    cash_flow: pd.DataFrame | None,
+    fallback_revenue_b: float,
+) -> dict:
+    """Extract latest FY revenue, YoY growth, EBIT margin, D&A %, CapEx %, and effective tax rate."""
     rev_series = None
     for key in ["Total Revenue", "Operating Revenue"]:
         if key in inc_stmt.index:
@@ -119,12 +136,11 @@ def extract_baseline_metrics(inc_stmt: pd.DataFrame, fallback_revenue_b: float) 
         base_rev = float(rev_series.iloc[0])
         if len(rev_series) >= 2 and rev_series.iloc[1] > 0:
             raw_growth = (rev_series.iloc[0] / rev_series.iloc[1]) - 1
-            # Clamp extreme historical spikes/drops to realistic 5Y modeling bounds (2% to 25%)
             hist_growth = float(np.clip(raw_growth, 0.02, 0.25))
         else:
             hist_growth = 0.08
 
-    # Extract baseline EBIT margin
+    # Baseline EBIT Margin
     base_ebit_margin = 0.18
     if "Operating Income" in inc_stmt.index and base_rev > 0:
         ebit_vals = pd.to_numeric(inc_stmt.loc["Operating Income"], errors="coerce").dropna()
@@ -132,13 +148,41 @@ def extract_baseline_metrics(inc_stmt: pd.DataFrame, fallback_revenue_b: float) 
             raw_margin = float(ebit_vals.iloc[0]) / base_rev
             base_ebit_margin = float(np.clip(raw_margin, 0.05, 0.55))
 
-    return base_rev, hist_growth, base_ebit_margin
+    # Effective Tax Rate from Income Statement
+    eff_tax = DEFAULT_TAX_RATE
+    pretax_val = _extract_latest_positive(inc_stmt, ["Pretax Income"])
+    tax_val = _extract_latest_positive(inc_stmt, ["Tax Provision"])
+    if pretax_val and tax_val and pretax_val > 0:
+        eff_tax = float(np.clip(tax_val / pretax_val, 0.10, 0.30))
+
+    # Historical D&A and CapEx as % of Revenue from Cash Flow Statement
+    da_pct = 0.06
+    capex_pct = 0.07
+    if base_rev > 0 and cash_flow is not None:
+        da_val = _extract_latest_positive(
+            cash_flow, ["Depreciation And Amortization", "Depreciation Amortization Depletion"]
+        )
+        if da_val is not None:
+            da_pct = float(np.clip(da_val / base_rev, 0.01, 0.25))
+
+        capex_val = _extract_latest_positive(
+            cash_flow, ["Capital Expenditure", "Purchase Of PPE"]
+        )
+        if capex_val is not None:
+            capex_pct = float(np.clip(capex_val / base_rev, 0.01, 0.30))
+
+    return {
+        "base_revenue_b": base_rev,
+        "hist_growth": hist_growth,
+        "base_ebit_margin": base_ebit_margin,
+        "da_pct_rev": round(da_pct, 4),
+        "capex_pct_rev": round(capex_pct, 4),
+        "tax_rate": round(eff_tax, 4),
+    }
 
 
 def run_single_dcf(
-    base_revenue_b: float,
-    base_growth: float,
-    base_ebit_margin: float,
+    drivers: dict,
     base_wacc: float,
     current_price: float,
     total_debt_b: float,
@@ -151,17 +195,19 @@ def run_single_dcf(
     params = SCENARIOS[scenario_name]
     adj_wacc = max(base_wacc + params["wacc_adj"], terminal_growth + 0.015)
 
-    # Taper growth gradually over 5 years toward terminal growth
+    base_revenue_b = drivers["base_revenue_b"]
+    base_growth = drivers["hist_growth"]
+    base_ebit_margin = drivers["base_ebit_margin"]
+    da_pct_rev = drivers["da_pct_rev"]
+    capex_pct_rev = drivers["capex_pct_rev"]
+    tax_rate = drivers["tax_rate"]
+    nwc_pct_rev = 0.01
+
     start_growth = max(base_growth + params["revenue_growth_adj"], 0.01)
     growth_schedule = np.linspace(start_growth, max(start_growth * 0.65, terminal_growth + 0.01), PROJECTION_YEARS)
 
     target_margin = max(base_ebit_margin + params["margin_adj"], 0.03)
     margin_schedule = np.linspace(base_ebit_margin, target_margin, PROJECTION_YEARS)
-
-    tax_rate = DEFAULT_TAX_RATE
-    da_pct_rev = 0.06
-    capex_pct_rev = 0.07
-    nwc_pct_rev = 0.01
 
     rows = []
     rev = base_revenue_b
@@ -210,6 +256,9 @@ def run_single_dcf(
         "Applied WACC (%)": round(adj_wacc * 100, 2),
         "Terminal Growth (%)": round(terminal_growth * 100, 2),
         "Base FY Revenue ($B)": round(base_revenue_b, 2),
+        "D&A (% Rev)": round(da_pct_rev * 100, 2),
+        "CapEx (% Rev)": round(capex_pct_rev * 100, 2),
+        "Effective Tax Rate (%)": round(tax_rate * 100, 2),
         "PV of 5Y UFCF ($B)": round(sum_pv_ufcf, 2),
         "Terminal Value ($B)": round(terminal_value, 2),
         "PV of Terminal Value ($B)": round(pv_terminal_value, 2),
@@ -256,27 +305,33 @@ def build_sensitivity_matrix(
     return pd.DataFrame(matrix_data, index=index_labels)
 
 
-def run_full_valuation(target_ticker: str, df_comps: pd.DataFrame, inc_stmt: pd.DataFrame) -> dict:
+def run_full_valuation(
+    target_ticker: str,
+    df_comps: pd.DataFrame,
+    inc_stmt: pd.DataFrame,
+    cash_flow: pd.DataFrame | None = None,
+) -> dict:
     """Orchestrate Comps, WACC, Bear/Base/Bull DCF scenarios, and Sensitivity Matrix."""
     target = target_ticker.upper().strip()
     comps_df, comps_summary = run_trading_comps(df_comps, target)
+
+    drivers = extract_baseline_metrics(
+        inc_stmt=inc_stmt,
+        cash_flow=cash_flow,
+        fallback_revenue_b=comps_summary["LTM Revenue ($B)"],
+    )
 
     wacc_data = calculate_wacc(
         beta=comps_summary["Beta"],
         market_cap_b=comps_summary["Market Cap ($B)"],
         total_debt_b=comps_summary["Total Debt ($B)"],
-    )
-
-    base_rev, base_growth, base_margin = extract_baseline_metrics(
-        inc_stmt, fallback_revenue_b=comps_summary["LTM Revenue ($B)"]
+        tax_rate=drivers["tax_rate"],
     )
 
     scenarios_output = {}
     for scen in ["Bear", "Base", "Bull"]:
         dcf_df, dcf_sum = run_single_dcf(
-            base_revenue_b=base_rev,
-            base_growth=base_growth,
-            base_ebit_margin=base_margin,
+            drivers=drivers,
             base_wacc=wacc_data["WACC"],
             current_price=comps_summary["Current Price ($)"],
             total_debt_b=comps_summary["Total Debt ($B)"],
@@ -303,21 +358,7 @@ def run_full_valuation(target_ticker: str, df_comps: pd.DataFrame, inc_stmt: pd.
         "comps_df": comps_df,
         "comps_summary": comps_summary,
         "wacc_data": wacc_data,
+        "drivers": drivers,
         "scenarios": scenarios_output,
         "sensitivity_df": sensitivity_df,
     }
-
-
-if __name__ == "__main__":
-    # Standalone test using NVDA files generated in Step 2
-    df_c = pd.read_csv("data/NVDA_comps_data.csv")
-    df_i = pd.read_csv("data/NVDA_income_stmt.csv", index_col=0)
-    res = run_full_valuation("NVDA", df_c, df_i)
-
-    print("\n=== SCENARIO COMPARISON (NVDA) ===")
-    for s_name, s_data in res["scenarios"].items():
-        sm = s_data["summary"]
-        print(f"{s_name:5s} | WACC: {sm['Applied WACC (%)']:5.2f}% | Implied Price: ${sm['Implied Share Price ($)']:7.2f} | Upside: {sm['Upside / Downside (%)']:+6.2f}%")
-
-    print("\n=== SENSITIVITY MATRIX (WACC vs TGR) ===")
-    print(res["sensitivity_df"])

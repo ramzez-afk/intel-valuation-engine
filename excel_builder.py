@@ -4,7 +4,7 @@ import pandas as pd
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
-from config import DEFAULT_TAX_RATE, DEFAULT_TERMINAL_GROWTH
+from config import DEFAULT_TERMINAL_GROWTH
 
 
 # Wall Street Color Palette & Typography
@@ -73,7 +73,7 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
     # =========================================================================
     # TAB 2: TRADING COMPS
     # =========================================================================
-    ws_comps["B2"] = f"{company_name.upper()} ({target}) — PEER GROUP TRADING COMPS ($B, except per share)"
+    ws_comps["B2"] = f"{company_name.upper()} ({target}) - PEER GROUP TRADING COMPS ($B, except per share)"
     ws_comps["B2"].font = FONT_TITLE
 
     headers = [
@@ -88,7 +88,6 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
         cell.fill = HEADER_FILL
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Order Target first, then Peers
     ordered_df = pd.concat([
         comps_df[comps_df["Ticker"] == target],
         comps_df[comps_df["Ticker"] != target]
@@ -145,7 +144,6 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
         c_med.number_format = fmt
         c_mean.number_format = fmt
 
-    # Implied Valuation Bridge on Trading_Comps
     bridge_row = mean_row + 3
     ws_comps.cell(row=bridge_row, column=2, value=f"IMPLIED {target} VALUATION (PEER MEDIAN)").font = FONT_SECTION
     ws_comps.cell(row=bridge_row + 1, column=3, value="Implied Diluted Shares (B)").font = FONT_FORMULA
@@ -176,8 +174,10 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
     # =========================================================================
     # TAB 3: WACC & ASSUMPTIONS
     # =========================================================================
-    ws_wacc["B2"] = f"{company_name.upper()} ({target}) — WACC & DCF ASSUMPTIONS"
+    ws_wacc["B2"] = f"{company_name.upper()} ({target}) - WACC & DCF ASSUMPTIONS"
     ws_wacc["B2"].font = FONT_TITLE
+
+    eff_tax_rate = round(base_dcf_sum["Effective Tax Rate (%)"] / 100, 4)
 
     wacc_rows = [
         ("CAPM & Cost of Capital Inputs", None, None, True),
@@ -186,7 +186,7 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
         (f"{target} Levered Beta", wacc_data["Beta"], "0.00", False),
         ("Cost of Equity (Ke)", "=C5+C6*C7", "0.00%", "formula"),
         ("Pre-Tax Cost of Debt", 0.055, "0.00%", False),
-        ("Marginal Corporate Tax Rate", DEFAULT_TAX_RATE, "0.00%", False),
+        ("Marginal Corporate Tax Rate", eff_tax_rate, "0.00%", False),
         ("After-Tax Cost of Debt (Kd)", "=C9*(1-C10)", "0.00%", "formula"),
         ("Market Cap ($B)", "=Trading_Comps!E5", "#,##0.00", "link"),
         ("Total Debt ($B)", "=Trading_Comps!F5", "#,##0.00", "link"),
@@ -219,7 +219,7 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
     # =========================================================================
     # TAB 4: 5-YEAR DCF MODEL (BASE CASE) + SCENARIO SUMMARY
     # =========================================================================
-    ws_dcf["B2"] = f"{company_name.upper()} ({target}) — 5-YEAR UNLEVERED DCF MODEL (BASE CASE, $B)"
+    ws_dcf["B2"] = f"{company_name.upper()} ({target}) - 5-YEAR UNLEVERED DCF MODEL (BASE CASE, $B)"
     ws_dcf["B2"].font = FONT_TITLE
 
     periods = ["Base FY", "Year 1", "Year 2", "Year 3", "Year 4", "Year 5"]
@@ -231,12 +231,14 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
 
     rev_growth = [None] + [round(x / 100, 4) for x in base_dcf_df["Rev Growth (%)"].tolist()]
     ebit_margin = [None] + [round(x / 100, 4) for x in base_dcf_df["EBIT Margin (%)"].tolist()]
+    da_rate = round(base_dcf_sum["D&A (% Rev)"] / 100, 4)
+    capex_rate = round(base_dcf_sum["CapEx (% Rev)"] / 100, 4)
 
     driver_specs = [
         (5, "Revenue Growth (%)", rev_growth, "0.0%"),
         (6, "EBIT Margin (%)", ebit_margin, "0.0%"),
-        (7, "D&A (% of Revenue)", [None, 0.06, 0.06, 0.06, 0.06, 0.06], "0.0%"),
-        (8, "CapEx (% of Revenue)", [None, 0.07, 0.07, 0.07, 0.07, 0.07], "0.0%"),
+        (7, "D&A (% of Revenue)", [None] + [da_rate] * 5, "0.0%"),
+        (8, "CapEx (% of Revenue)", [None] + [capex_rate] * 5, "0.0%"),
         (9, "Change in NWC (% of Rev)", [None, 0.01, 0.01, 0.01, 0.01, 0.01], "0.0%"),
     ]
 
@@ -329,7 +331,6 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
             c_v.font = FONT_BOLD_LINK
             c_v.fill = SUBHEADER_FILL
 
-    # Scenario Comparison Table (Rows 31 to 35)
     ws_dcf["B31"] = "BEAR / BASE / BULL SCENARIO COMPARISON"
     ws_dcf["B31"].font = FONT_SECTION
     scen_headers = ["Scenario", "Applied WACC", "Implied EV ($B)", "Implied Share Price ($)", "Upside / (Downside)"]
@@ -372,7 +373,7 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
     # =========================================================================
     # TAB 5: SENSITIVITY MATRIX (WACC vs TERMINAL GROWTH RATE)
     # =========================================================================
-    ws_sens["B2"] = f"{company_name.upper()} ({target}) — IMPLIED SHARE PRICE SENSITIVITY (WACC vs. TGR)"
+    ws_sens["B2"] = f"{company_name.upper()} ({target}) - IMPLIED SHARE PRICE SENSITIVITY (WACC vs. TGR)"
     ws_sens["B2"].font = FONT_TITLE
 
     ws_sens["C4"] = "Terminal Growth Rate (g)"
@@ -404,7 +405,6 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
         for j in range(len(tgr_steps)):
             col = 3 + j
             col_let = get_column_letter(col)
-            # Live Excel NPV + Gordon Growth formula referencing DCF_Model cash flows & Trading_Comps balance sheet
             formula = (
                 f"=(NPV($B{r}, DCF_Model!$D$17:$H$17) + "
                 f"((DCF_Model!$H$17*(1+{col_let}$5)/($B{r}-{col_let}$5))/((1+$B{r})^5)) + "
@@ -420,7 +420,7 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
     # =========================================================================
     # TAB 1: EXECUTIVE SUMMARY
     # =========================================================================
-    ws_exec["B2"] = f"{company_name.upper()} ({target}) — INSTITUTIONAL VALUATION SUMMARY"
+    ws_exec["B2"] = f"{company_name.upper()} ({target}) - INSTITUTIONAL VALUATION SUMMARY"
     ws_exec["B2"].font = FONT_TITLE
 
     exec_headers = ["Valuation Methodology", "Implied EV ($B)", "Implied Share Price ($)", "Upside / (Downside) vs Current"]
@@ -432,11 +432,11 @@ def build_excel_model(valuation_results: dict, output_path: str | None = None) -
 
     summary_rows = [
         ("Current Market Trading", "=Trading_Comps!H5", "=Trading_Comps!D5", "=D5/$D$5-1"),
-        ("Trading Comps — Peer Median EV/EBITDA", f"=Trading_Comps!D{bridge_row+4}", f"=Trading_Comps!D{bridge_row+5}", "=D6/$D$5-1"),
-        ("Trading Comps — Peer Median EV/Revenue", f"=Trading_Comps!D{bridge_row+2}", f"=Trading_Comps!D{bridge_row+3}", "=D7/$D$5-1"),
-        ("Intrinsic Valuation — 5Y DCF (Bear Case)", "=DCF_Model!D33", "=DCF_Model!E33", "=D8/$D$5-1"),
-        ("Intrinsic Valuation — 5Y DCF (Base Case)", "=DCF_Model!D34", "=DCF_Model!E34", "=D9/$D$5-1"),
-        ("Intrinsic Valuation — 5Y DCF (Bull Case)", "=DCF_Model!D35", "=DCF_Model!E35", "=D10/$D$5-1"),
+        ("Trading Comps - Peer Median EV/EBITDA", f"=Trading_Comps!D{bridge_row+4}", f"=Trading_Comps!D{bridge_row+5}", "=D6/$D$5-1"),
+        ("Trading Comps - Peer Median EV/Revenue", f"=Trading_Comps!D{bridge_row+2}", f"=Trading_Comps!D{bridge_row+3}", "=D7/$D$5-1"),
+        ("Intrinsic Valuation - 5Y DCF (Bear Case)", "=DCF_Model!D33", "=DCF_Model!E33", "=D8/$D$5-1"),
+        ("Intrinsic Valuation - 5Y DCF (Base Case)", "=DCF_Model!D34", "=DCF_Model!E34", "=D9/$D$5-1"),
+        ("Intrinsic Valuation - 5Y DCF (Bull Case)", "=DCF_Model!D35", "=DCF_Model!E35", "=D10/$D$5-1"),
     ]
 
     for idx, (meth, ev_f, p_f, up_f) in enumerate(summary_rows, start=5):

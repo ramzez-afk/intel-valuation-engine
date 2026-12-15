@@ -19,10 +19,12 @@ def run_valuation_pipeline(target_ticker: str, custom_peers: list[str] | None = 
     financials = fetch_historical_financials(target)
 
     # 2. Run Comps, WACC, Bear/Base/Bull DCF, and Sensitivity Matrix
+    # 2. Run Comps, WACC, Bear/Base/Bull DCF, and Sensitivity Matrix
     results = run_full_valuation(
         target_ticker=target,
         df_comps=df_comps,
         inc_stmt=financials["income_stmt"],
+        cash_flow=financials["cash_flow"],
     )
 
     # 3. Export 5-tab institutional Excel workbook
