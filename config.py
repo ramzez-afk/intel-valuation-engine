@@ -7,6 +7,8 @@ DEFAULT_PEERS = {
     "NVDA": ["AMD", "INTC", "AVGO", "QCOM", "MRVL"],
     "AAPL": ["MSFT", "GOOGL", "META", "AMZN", "SONY"],
     "MSFT": ["AAPL", "GOOGL", "AMZN", "ORCL", "CRM"],
+    "GOOGL": ["MSFT", "META", "AMZN", "AAPL", "ORCL"],
+    "AMZN": ["MSFT", "GOOGL", "WMT", "BABA", "CRM"],
     "TSLA": ["TM", "F", "GM", "RIVN", "BYDDY"],
 }
 

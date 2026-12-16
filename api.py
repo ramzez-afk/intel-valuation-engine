@@ -10,8 +10,7 @@ from fastapi.responses import FileResponse
 import pandas as pd
 import numpy as np
 
-from config import DEFAULT_PEERS
-from fetcher import fetch_comps_data, fetch_historical_financials
+from fetcher import fetch_comps_data, fetch_historical_financials, resolve_auto_peers
 from valuation import run_full_valuation
 from excel_builder import build_excel_model
 
@@ -67,13 +66,7 @@ def parse_and_validate_peers(target: str, peers_param: str | None) -> list[str]:
             raise HTTPException(status_code=400, detail="Maximum 8 peer tickers allowed per request.")
         return validated
 
-    if target in DEFAULT_PEERS:
-        return DEFAULT_PEERS[target]
-
-    raise HTTPException(
-        status_code=400,
-        detail=f"No default peers mapped for '{target}'. Pass ?peers=TICKER1,TICKER2 in query parameters.",
-    )
+    return resolve_auto_peers(target)
 
 
 def enforce_rate_limit(request: Request) -> None:
@@ -90,7 +83,8 @@ def sanitize_for_json(obj):
     """Convert DataFrames, numpy scalars, and NaN/Inf values into clean JSON-safe Python types."""
     if isinstance(obj, pd.DataFrame):
         clean_df = obj.replace([np.inf, -np.inf], np.nan)
-        return clean_df.where(pd.notna(clean_df), None).to_dict(orient="records")
+        records = clean_df.to_dict(orient="records")
+        return sanitize_for_json(records)
     if isinstance(obj, dict):
         return {str(k): sanitize_for_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -113,6 +107,8 @@ def get_or_compute_valuation(target: str, peers: list[str]) -> dict:
 
     try:
         df_comps = fetch_comps_data(target, peers)
+        if df_comps.empty or target not in df_comps["Ticker"].values:
+            raise ValueError(f"Ticker '{target}' not found or has no valid market data.")
         financials = fetch_historical_financials(target)
         results = run_full_valuation(
             target_ticker=target,

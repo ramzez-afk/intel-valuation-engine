@@ -8,15 +8,49 @@ from config import DEFAULT_PEERS
 os.makedirs("data/yf_cache", exist_ok=True)
 yf.set_tz_cache_location("data/yf_cache")
 
+SECTOR_PEER_BENCHMARKS = {
+    "Technology": ["AAPL", "MSFT", "NVDA", "ORCL", "CRM", "ADBE"],
+    "Communication Services": ["GOOGL", "META", "NFLX", "DIS", "TMUS", "VZ"],
+    "Financial Services": ["JPM", "BAC", "GS", "MS", "V", "MA"],
+    "Healthcare": ["LLY", "UNH", "JNJ", "ABBV", "MRK", "TMO"],
+    "Consumer Cyclical": ["AMZN", "TSLA", "HD", "MCD", "NKE", "LOW"],
+    "Consumer Defensive": ["WMT", "PG", "COST", "KO", "PEP", "PM"],
+    "Energy": ["XOM", "CVX", "COP", "SLB", "EOG", "MPC"],
+    "Industrials": ["CAT", "GE", "HON", "UNP", "UPS", "BA"],
+    "Basic Materials": ["LIN", "APD", "SHW", "FCX", "NEM", "ECL"],
+    "Real Estate": ["PLD", "AMT", "EQIX", "SPG", "O", "PSA"],
+    "Utilities": ["NEE", "SO", "DUK", "CEG", "AEP", "SRE"],
+}
+
+FALLBACK_MARKET_PEERS = ["AAPL", "MSFT", "GOOGL", "AMZN", "JPM", "XOM"]
+
+
+def resolve_auto_peers(target_ticker: str) -> list[str]:
+    """Automatically resolve a sector-matched peer group via yfinance when no defaults exist."""
+    target = target_ticker.upper().strip()
+    if target in DEFAULT_PEERS:
+        return DEFAULT_PEERS[target]
+
+    try:
+        info = yf.Ticker(target).info
+        sector = info.get("sector")
+        if sector and sector in SECTOR_PEER_BENCHMARKS:
+            peers = [p for p in SECTOR_PEER_BENCHMARKS[sector] if p != target][:5]
+            if peers:
+                return peers
+    except Exception as e:
+        print(f"  [WARN] Sector lookup failed for {target}: {e}")
+
+    return [p for p in FALLBACK_MARKET_PEERS if p != target][:5]
+
 
 def get_peers_for_ticker(target_ticker: str, custom_peers: list[str] | None = None) -> list[str]:
-    """Resolve the peer group for a target ticker using custom inputs or config defaults."""
+    """Resolve the peer group for a target ticker using custom inputs, defaults, or sector auto-matching."""
     target = target_ticker.upper().strip()
     if custom_peers:
-        # Clean, uppercase, and ensure target is not duplicated inside peers
         peers = [p.upper().strip() for p in custom_peers if p.upper().strip() != target]
         return peers
-    return DEFAULT_PEERS.get(target, [])
+    return resolve_auto_peers(target)
 
 
 def fetch_comps_data(target_ticker: str, peers: list[str]) -> pd.DataFrame:
@@ -82,7 +116,6 @@ def fetch_historical_financials(target_ticker: str) -> dict:
         if inc_stmt.empty or cash_flow.empty:
             raise ValueError(f"Empty financial statements returned for {target}")
 
-        # Standardize 'Total Revenue' fallback if yfinance uses 'Operating Revenue'
         if "Total Revenue" not in inc_stmt.index and "Operating Revenue" in inc_stmt.index:
             inc_stmt.loc["Total Revenue"] = inc_stmt.loc["Operating Revenue"]
 
@@ -98,13 +131,3 @@ def fetch_historical_financials(target_ticker: str) -> dict:
     except Exception as e:
         print(f"  [ERROR] Failed to fetch {target} financials: {e}")
         raise
-
-
-if __name__ == "__main__":
-    # Quick standalone test with NVDA to verify dynamic behavior
-    test_ticker = "NVDA"
-    peers = get_peers_for_ticker(test_ticker)
-    df = fetch_comps_data(test_ticker, peers)
-    print("\n", df.to_string(index=False))
-    fin = fetch_historical_financials(test_ticker)
-    print(f"\n[OK] Loaded {fin['ticker']} historicals successfully.")
